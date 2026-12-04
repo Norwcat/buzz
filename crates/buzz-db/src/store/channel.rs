@@ -2656,7 +2656,9 @@ mod group_list_tag_tests {
             labels: vec!["news".into(), "team".into()],
             created_by: vec![0xab; 32],
         };
-        let roles = ["member", "owner", "guest", "admin", "bot", "unknown"];
+        let roles = [
+            "member", "owner", "guest", "admin", "bot", "unknown", "writer",
+        ];
         let members: Vec<_> = roles
             .iter()
             .enumerate()
@@ -2704,6 +2706,7 @@ mod group_list_tag_tests {
             tag(&["p", &"03".repeat(32), "", "admin"]),
             tag(&["p", &"04".repeat(32), "", "bot"]),
             tag(&["p", &"05".repeat(32), "", "unknown"]),
+            tag(&["p", &"06".repeat(32), "", "writer"]),
         ]);
         assert_eq!(
             raw(group_members_tags("group", Some(&identity), &members).unwrap()),
