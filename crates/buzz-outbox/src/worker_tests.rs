@@ -39,6 +39,8 @@ struct FakeQueue {
     prunes: Mutex<VecDeque<Result<u64, DbError>>>,
     /// The scope of each prune.
     prune_calls: Mutex<Vec<Scope>>,
+    /// A token each `prune` cancels, to stop the worker mid-pass.
+    cancel_on_prune: Mutex<Option<CancellationToken>>,
 }
 
 impl FakeQueue {
@@ -197,6 +199,9 @@ impl Queue for Arc<FakeQueue> {
             .lock()
             .expect("prune calls")
             .push(scope.clone());
+        if let Some(token) = &*self.cancel_on_prune.lock().expect("cancel on prune") {
+            token.cancel();
+        }
         self.prunes
             .lock()
             .expect("prunes")
@@ -637,6 +642,26 @@ async fn a_prune_pass_skips_empty_communities_and_stops_at_its_round_cap() {
     let mut pruned = vec![scope(1)];
     pruned.extend(std::iter::repeat_n(scope(2), rounds));
     assert_eq!(*queue.prune_calls.lock().expect("prune calls"), pruned);
+}
+
+/// A cancel during a prune pass stops it before the next scope's prune.
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn a_cancel_stops_a_prune_pass_between_scopes() {
+    let shutdown = CancellationToken::new();
+    let queue = FakeQueue::new([], []);
+    queue
+        .finished
+        .lock()
+        .expect("finished")
+        .push_back(Ok(vec![scope(1), scope(2)]));
+    *queue.cancel_on_prune.lock().expect("cancel on prune") = Some(shutdown.clone());
+
+    worker(&queue, policy()).prune(&shutdown).await;
+    assert_eq!(
+        *queue.prune_calls.lock().expect("prune calls"),
+        vec![scope(1)],
+        "scope 2 is not pruned after the cancel"
+    );
 }
 
 /// A prune pass ends when a scan finds nothing or a call fails; the next
