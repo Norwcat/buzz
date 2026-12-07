@@ -52,8 +52,8 @@ pub(crate) async fn run_migrations_through(pool: &PgPool, target: i64) -> Result
 #[cfg(test)]
 pub(crate) async fn add_catalog_schema_after_fence_retirement(pool: &PgPool) -> Result<()> {
     // Tenant tables (0106, 0107), upload lease attribution (0111) and the
-    // outbox (0115).
-    for version in [106, 107, 111, 115] {
+    // outbox (0116).
+    for version in [106, 107, 111, 116] {
         let migration = MIGRATOR
             .iter()
             .find(|migration| migration.version == version)
