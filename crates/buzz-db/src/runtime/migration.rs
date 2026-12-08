@@ -54,8 +54,8 @@ pub(crate) async fn run_migrations_through(pool: &PgPool, target: i64) -> Result
 pub(crate) async fn add_catalog_schema_after_fence_retirement(pool: &PgPool) -> Result<()> {
     // Tenant tables (0106, 0107, 0117), operator-global NIP-FI disconnect
     // tables indexed by 0117 (0114), upload lease attribution (0111) and the
-    // outbox (0121).
-    for version in [106, 107, 111, 114, 117, 121] {
+    // outbox (0126).
+    for version in [106, 107, 111, 114, 117, 126] {
         let migration = MIGRATOR
             .iter()
             .find(|migration| migration.version == version)
