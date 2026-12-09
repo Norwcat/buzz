@@ -19,6 +19,8 @@ use tower_http::limit::RequestBodyLimitLayer;
 
 #[derive(Clone)]
 pub struct AppState {
+    /// Hosts enabled for recipient-directed registration and intake.
+    pub dm_communities: Arc<std::collections::HashSet<String>>,
     pub store: Arc<dyn Store>,
     /// Seals provider secrets at rest; only the current key seals.
     pub secrets: Arc<SecretKeyring>,
@@ -136,6 +138,7 @@ mod tests {
         pool.close().await;
         let store = Arc::new(crate::postgres::PostgresStore::new(pool));
         let state = AppState {
+            dm_communities: Default::default(),
             store,
             secrets: Arc::new(
                 SecretKeyring::new(vec![
@@ -189,6 +192,7 @@ mod tests {
         let draining = CancellationToken::new();
         draining.cancel();
         let state = AppState {
+            dm_communities: Default::default(),
             store: Arc::new(crate::store::MemoryStore::default()),
             secrets: Arc::new(
                 SecretKeyring::new(vec![
