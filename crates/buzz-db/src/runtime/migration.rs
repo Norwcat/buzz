@@ -52,10 +52,10 @@ pub(crate) async fn run_migrations_through(pool: &PgPool, target: i64) -> Result
 /// the historical fence objects. These fixtures never migrate further.
 #[cfg(test)]
 pub(crate) async fn add_catalog_schema_after_fence_retirement(pool: &PgPool) -> Result<()> {
-    // Tenant tables (0106, 0107, 0117), operator-global NIP-FI disconnect
+    // Tenant tables (0106, 0107, 0117, 20261209170202), operator-global NIP-FI disconnect
     // tables indexed by 0117 (0114), upload lease attribution (0111) and the
     // outbox (20261209165600).
-    for version in [106, 107, 111, 114, 117, 20261209165600] {
+    for version in [106, 107, 111, 114, 117, 20261209165600, 20261209170202] {
         let migration = MIGRATOR
             .iter()
             .find(|migration| migration.version == version)
@@ -2665,7 +2665,7 @@ mod postgres_tests {
             .to_string();
         assert!(
             drift.contains(
-                "(missing=channel_heads,outbox,scheduled_sends,search_backfill,search_outbox,thread_heads, unknown=)"
+                "(missing=channel_heads,git_grants,outbox,scheduled_sends,search_backfill,search_outbox,thread_heads, unknown=)"
             ),
             "deletion must accept the pre-retirement fences: {drift}"
         );
@@ -2726,7 +2726,7 @@ mod postgres_tests {
             .to_string();
         assert!(
             drift.contains(
-                "(missing=channel_heads,outbox,scheduled_sends,search_backfill,search_outbox,thread_heads, unknown=)"
+                "(missing=channel_heads,git_grants,outbox,scheduled_sends,search_backfill,search_outbox,thread_heads, unknown=)"
             ),
             "deletion must accept the catalog before the drop: {drift}"
         );
@@ -2789,6 +2789,40 @@ mod postgres_tests {
         run_migrations_through(&pool, 112)
             .await
             .expect("0112 applies over a verified prebuild");
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn governance_audit_indexes_migration_verifies_a_prebuilt_head_index() {
+        let pool = connect_test_pool().await;
+        reset_public_schema(&pool).await;
+        run_migrations_through(&pool, 126).await.unwrap();
+        sqlx::query("CREATE INDEX idx_audit_governance_head ON audit_log (created_at)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let error = run_migrations_through(&pool, 20261209170200)
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("idx_audit_governance_head invalid or wrong definition"),
+            "{error}"
+        );
+        sqlx::query("DROP INDEX idx_audit_governance_head")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE INDEX CONCURRENTLY idx_audit_governance_head ON audit_log (community_id, (detail->>'document'), seq DESC) WHERE action = 'governance_changed'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        run_migrations_through(&pool, 20261209170200)
+            .await
+            .expect("20261209170200 applies over a verified prebuild");
     }
 
     /// Verify migration 0044 applies cleanly against a DB that has rows in
