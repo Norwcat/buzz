@@ -9,7 +9,7 @@ use axum::http::{header, Request, StatusCode};
 use base64::Engine as _;
 use buzz_core::TenantContext;
 use buzz_db::agent_binding::group_address;
-use nostr::{Event, EventBuilder, Keys, Kind, Tag};
+use nostr::{Event, EventBuilder, Keys, Kind, PublicKey, Tag};
 use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256};
 use tower::ServiceExt;
@@ -313,6 +313,81 @@ async fn the_owner_binds_both_roles_over_http() {
         .await
         .is_ok_and(|result| result.accepted);
     assert!(!accepted, "a client published a kind:39011");
+}
+
+/// With `BUZZ_AGENT_DELEGATION_OWNERS` set, only a listed owner binds: an
+/// unlisted owner gets `delegation_not_allowed` and records nothing, a
+/// listed signer that is not the agent's owner still gets `not_agent_owner`,
+/// and a delisted owner can no longer bind but can still retire.
+/// Mutation: drop the `delegation_allowed` check from `bind_agent` → RED.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn only_a_listed_owner_delegates() {
+    let mut bindings = Bindings::new(true).await;
+    let restrict = |bindings: &mut Bindings, owners: &[PublicKey]| {
+        let mut state = (*bindings.state).clone();
+        Arc::make_mut(&mut state.config).agent_delegation_owners =
+            Some(owners.iter().copied().collect());
+        bindings.state = Arc::new(state);
+    };
+    let outsider = Keys::generate();
+    restrict(&mut bindings, &[outsider.public_key()]);
+
+    let agent = Keys::generate();
+    let body = json!({ "request": bindings.bind_request(&agent, "admin") }).to_string();
+    let auth = nip98(&agent, &bindings.endpoint(), Some(body.as_bytes()));
+    let tag = bindings.auth_tag(&agent);
+    let headers = [(AUTH, auth.as_str()), (AUTH_TAG, tag.as_str())];
+    let (status, json) = bindings.post(bindings.tenant.host(), &headers, &body).await;
+    assert_eq!(
+        (status, json["error"].as_str()),
+        (StatusCode::FORBIDDEN, Some("delegation_not_allowed"))
+    );
+    let foreign = bindings.request(&outsider, &agent, &[["op", "bind"], ["role", "use"]]);
+    let (status, json) = bindings.submit(&agent, &foreign).await;
+    assert_eq!(
+        (status, json["error"].as_str()),
+        (StatusCode::FORBIDDEN, Some("not_agent_owner"))
+    );
+
+    let owner = bindings.owner.public_key();
+    restrict(&mut bindings, &[owner, outsider.public_key()]);
+    let (status, bound) = bindings
+        .submit(&agent, &bindings.bind_request(&agent, "admin"))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{bound}");
+    let retry = bindings.request(&outsider, &agent, &[["op", "bind"], ["role", "admin"]]);
+    let (status, json) = bindings.submit(&agent, &retry).await;
+    assert_eq!(
+        (status, json["error"].as_str()),
+        (StatusCode::FORBIDDEN, Some("not_agent_owner"))
+    );
+    let (status, again) = bindings
+        .submit(&agent, &bindings.bind_request(&agent, "admin"))
+        .await;
+    assert_eq!(
+        (status, &again["binding"]),
+        (StatusCode::OK, &bound["binding"]),
+        "a listed non-owner's retry changed the binding"
+    );
+
+    restrict(&mut bindings, &[outsider.public_key()]);
+    for role in ["admin", "use"] {
+        let (status, json) = bindings
+            .submit(&agent, &bindings.bind_request(&agent, role))
+            .await;
+        assert_eq!(
+            (status, json["error"].as_str()),
+            (StatusCode::FORBIDDEN, Some("delegation_not_allowed")),
+            "{role}"
+        );
+    }
+    let retire = bindings.retire_request(&agent, &bound["binding"]);
+    let (status, retired) = bindings.submit(&bindings.owner, &retire).await;
+    assert_eq!(
+        (status, &retired["binding"]["state"]),
+        (StatusCode::OK, &json!("retired"))
+    );
 }
 
 /// The owner retires a binding by its id with its own proof: 200 and a

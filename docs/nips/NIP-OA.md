@@ -138,6 +138,11 @@ A retire is proven by the owner key: the request's signer MUST equal the NIP-98 
 
 ### Relay Checks
 
+A relay MAY restrict which owners may bind.
+It then refuses a bind request from any other signer before the checks below, including a retry of an existing binding; a refused retry leaves the binding's state unchanged.
+Retire is not restricted, so a delisted owner can still retire its bindings.
+A relay that serves the route lists `buzz-agent-delegation` in its NIP-11 `supported_extensions`.
+
 The relay checks, in one transaction:
 
 1. The request's signer is the agent's recorded owner.
@@ -151,6 +156,7 @@ Refusals carry an `error` code:
 
 | Status | Code | Meaning |
 |---|---|---|
+| 403 | `delegation_not_allowed` | The relay restricts who may bind, and this signer is not allowed |
 | 403 | `not_agent_owner` | The signer is not the agent's recorded owner |
 | 403 | `group_unavailable` | The group is missing, archived or deleted |
 | 404 | `binding_not_found` | No binding of this agent, role and group has the named id |

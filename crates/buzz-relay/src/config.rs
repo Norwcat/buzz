@@ -480,6 +480,11 @@ pub struct Config {
     /// the bindings table (see `docs/agent-group-binding-deployment.md`).
     pub agent_bindings: bool,
 
+    /// Owners that may sign agent binding requests
+    /// (`BUZZ_AGENT_DELEGATION_OWNERS`, comma-separated hex pubkeys). `None`
+    /// lets any signer the binding rules accept bind.
+    pub agent_delegation_owners: Option<std::collections::HashSet<nostr::PublicKey>>,
+
     /// Database resolver bounds (`BUZZ_NIP_FI_RESOLVER_*`,
     /// `BUZZ_NIP_FI_SNAPSHOT_*`). Validated in every mode, so a bad value
     /// fails the deploy that sets it, not the later switch to shadow.
@@ -729,6 +734,42 @@ fn parse_operator_listener_delivery_urls(
         }
     }
     Ok(endpoints)
+}
+
+/// Parse `BUZZ_AGENT_DELEGATION_OWNERS`: unset is `None`. A set value must
+/// list at least one 64-hex pubkey: it is a security gate, so a blank value
+/// (say, from a templating slip) fails startup rather than lifting it.
+fn agent_delegation_owners_from_env(
+) -> Result<Option<std::collections::HashSet<nostr::PublicKey>>, ConfigError> {
+    const NAME: &str = "BUZZ_AGENT_DELEGATION_OWNERS";
+    let raw = match std::env::var(NAME) {
+        Ok(raw) => raw,
+        Err(std::env::VarError::NotPresent) => return Ok(None),
+        Err(e) => {
+            return Err(ConfigError::InvalidValue(format!(
+                "{NAME} must be valid UTF-8: {e}"
+            )))
+        }
+    };
+    parse_agent_delegation_owners(&raw).map(Some)
+}
+
+fn parse_agent_delegation_owners(
+    raw: &str,
+) -> Result<std::collections::HashSet<nostr::PublicKey>, ConfigError> {
+    const NAME: &str = "BUZZ_AGENT_DELEGATION_OWNERS";
+    let mut owners = std::collections::HashSet::new();
+    for entry in raw.split(',').map(str::trim) {
+        let is_hex = entry.len() == 64 && entry.bytes().all(|b| b.is_ascii_hexdigit());
+        let key = is_hex
+            .then(|| nostr::PublicKey::from_hex(entry).ok())
+            .flatten()
+            .ok_or_else(|| {
+                ConfigError::InvalidValue(format!("{NAME} has an invalid pubkey: {entry:?}"))
+            })?;
+        owners.insert(key);
+    }
+    Ok(owners)
 }
 
 pub(crate) fn parse_bool(name: &str, default: bool) -> Result<bool, ConfigError> {
@@ -1465,6 +1506,11 @@ impl Config {
         let age_attestation_required = parse_optional_bool("BUZZ_AGE_ATTESTATION_REQUIRED")?;
         let audit_enabled = parse_bool("BUZZ_AUDIT_ENABLED", true)?;
         let groups_enabled = parse_bool("BUZZ_GROUPS_ENABLED", true)?;
+        let agent_delegation_owners = agent_delegation_owners_from_env()?;
+        let agent_bindings = parse_bool("BUZZ_AGENT_BINDINGS", false)?;
+        if agent_delegation_owners.is_some() && !agent_bindings {
+            warn!("BUZZ_AGENT_DELEGATION_OWNERS is set but BUZZ_AGENT_BINDINGS is off, so it has no effect");
+        }
         let workflow_agent_mentions = parse_workflow_agent_mentions()?;
         let join_policy = if terms_markdown.is_none()
             && privacy_markdown.is_none()
@@ -1760,7 +1806,8 @@ impl Config {
             serve_git_web_gui,
             nip_fi_provision_binding,
             nip_fi_changes: parse_bool("BUZZ_NIP_FI_CHANGES", false)?,
-            agent_bindings: parse_bool("BUZZ_AGENT_BINDINGS", false)?,
+            agent_bindings,
+            agent_delegation_owners,
             nip_fi_resolver_bounds,
             nip_fi,
         })
@@ -1931,6 +1978,45 @@ mod tests {
         let (_fi, _cfg) = env_guards();
         std::env::remove_var("BUZZ_AGENT_BINDINGS");
         assert!(!Config::from_env().unwrap().agent_bindings);
+    }
+
+    #[test]
+    fn agent_delegation_owners_parse_or_fail_startup() {
+        let (one, two) = (nostr::Keys::generate(), nostr::Keys::generate());
+        let a = one.public_key().to_hex();
+        let b = two.public_key().to_hex().to_uppercase();
+        let owners = super::parse_agent_delegation_owners(&format!(" {a} ,{b}")).unwrap();
+        assert_eq!(
+            owners,
+            [one.public_key(), two.public_key()].into_iter().collect()
+        );
+        for bad in ["", "npub1xyz", &a[..63], &format!("{a},"), &format!("{a}0")] {
+            assert!(
+                super::parse_agent_delegation_owners(bad).is_err(),
+                "accepted {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn agent_delegation_owners_are_unrestricted_only_when_unset() {
+        struct Clear;
+        impl Drop for Clear {
+            fn drop(&mut self) {
+                std::env::remove_var("BUZZ_AGENT_DELEGATION_OWNERS");
+            }
+        }
+        let (_fi, _cfg) = env_guards();
+        let _clear = Clear;
+        std::env::remove_var("BUZZ_AGENT_DELEGATION_OWNERS");
+        assert!(Config::from_env()
+            .unwrap()
+            .agent_delegation_owners
+            .is_none());
+        for bad in ["", " ", "not-a-key"] {
+            std::env::set_var("BUZZ_AGENT_DELEGATION_OWNERS", bad);
+            assert!(Config::from_env().is_err(), "accepted {bad:?}");
+        }
     }
 
     #[test]

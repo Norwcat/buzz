@@ -10,9 +10,25 @@ the route answers 404.
 A binding never changes who owns the agent or who may connect. It is a record
 that the agent's host reads to decide what a group may do with the agent.
 
-Keep the flag off in production until the relay can limit which owner keys
-may delegate. Today any recorded owner can bind its agent to any live group in
-its community.
+Without a restriction, any recorded owner can bind its agent to any live
+group in its community. In production, set `BUZZ_AGENT_DELEGATION_OWNERS`
+(below) before turning the flag on.
+
+## Restrict who may bind
+
+`BUZZ_AGENT_DELEGATION_OWNERS` is a comma-separated list of hex pubkeys. When
+it is set, the route refuses a bind request whose signer is not listed, with
+`403 delegation_not_allowed`, before the binding transaction. Retire requests
+are not restricted, so a delisted owner can still retire its bindings. Unset
+lets any recorded owner bind. A blank or malformed value fails startup.
+
+Set it to the keys of the services that provision shared agents. A listed key
+can still bind only agents it owns, to any live group in its community.
+Existing bindings are unaffected when a key leaves the list.
+
+While bindings are on, the relay's NIP-11 document lists
+`buzz-agent-delegation` in `supported_extensions`. Clients offer shared agents
+only where it does.
 
 ## Why the order matters
 
@@ -31,10 +47,15 @@ tenant-table rules in [database.md](database.md)).
 3. Upgrade every serving relay to a release that has the table. Leave
    `BUZZ_AGENT_BINDINGS` unset during the rollout, so a mixed fleet writes no
    binding.
-4. Set `BUZZ_AGENT_BINDINGS=true` on every relay.
-5. Check it: bind both roles of one agent, archive and restore the group and
-   confirm the receipts go `suspended` and back to `active`, then delete a
-   test community that has a binding and confirm the row is gone.
+4. In production, confirm every serving relay runs a release that reads
+   `BUZZ_AGENT_DELEGATION_OWNERS` (an older release ignores it and accepts any
+   owner), then set it on every relay.
+5. Set `BUZZ_AGENT_BINDINGS=true` on every relay.
+6. Check it: confirm a bind signed by an unlisted owner is refused with
+   `403 delegation_not_allowed`, bind both roles of one agent with a listed
+   owner, archive and restore the group and confirm the receipts go
+   `suspended` and back to `active`, then delete a test community that has a
+   binding and confirm the row is gone.
 
 ## Turn it off or roll back
 

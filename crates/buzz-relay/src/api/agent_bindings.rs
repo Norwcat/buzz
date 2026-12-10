@@ -86,12 +86,30 @@ pub async fn bind_agent(
         now: nostr::Timestamp::now().as_secs(),
     };
     let checked = check_request(&request, &signer, &endpoint).map_err(bad_request)?;
+    // Only binding is gated: a delisted owner can still retire its bindings.
+    if matches!(checked.operation, Operation::Bind { .. })
+        && !delegation_allowed(&state.config, &request.pubkey)
+    {
+        return Err(api_error(StatusCode::FORBIDDEN, DELEGATION_NOT_ALLOWED).into_response());
+    }
     let outcome = apply(&state, &tenant, &request, &checked)
         .await
         .map_err(|e| internal_error(&format!("agent binding: {e}")).into_response())?;
     answer(&state, &tenant, outcome, &checked.operation)
         .await
         .map_err(IntoResponse::into_response)
+}
+
+/// Refusal code when `BUZZ_AGENT_DELEGATION_OWNERS` does not list the signer.
+pub(crate) const DELEGATION_NOT_ALLOWED: &str = "delegation_not_allowed";
+
+/// Whether this relay lets `signer` delegate an agent: always when no
+/// delegation owners are configured, otherwise only a listed owner.
+fn delegation_allowed(config: &crate::config::Config, signer: &PublicKey) -> bool {
+    config
+        .agent_delegation_owners
+        .as_ref()
+        .is_none_or(|owners| owners.contains(signer))
 }
 
 async fn apply(
