@@ -82,11 +82,12 @@ To verify one of that file’s versions, use the deployment’s read-only storag
 ```bash
 version=$(jq -cn --arg hash "$FILE_HASH" 'first(inputs | select(.stage == "purge_media" and .file_hash == $hash and .version != null) | .version)' "$OUT/preview.ndjson")
 if [[ -n "$version" ]]; then
+  key="${BUZZ_S3_KEY_PREFIX:+${BUZZ_S3_KEY_PREFIX%/}/}$(jq -r '.key' <<< "$version")"
   aws --endpoint-url "$BUZZ_S3_ENDPOINT" s3api list-object-versions \
-    --bucket "$BUZZ_S3_BUCKET" --prefix "$(jq -r '.key' <<< "$version")" --output json |
-    jq -e --argjson v "$version" '
+    --bucket "$BUZZ_S3_BUCKET" --prefix "$key" --output json |
+    jq -e --argjson v "$version" --arg key "$key" '
       (if $v.kind == "delete_marker" then .DeleteMarkers else .Versions end) |
-      any(.[]?; .Key == $v.key and .VersionId == $v.version_id and
+      any(.[]?; .Key == $key and .VersionId == $v.version_id and
           ($v.kind == "delete_marker" or .Size == $v.size))'
 fi
 ```

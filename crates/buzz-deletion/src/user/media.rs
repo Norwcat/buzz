@@ -491,6 +491,7 @@ pub fn configured_storage() -> Result<MediaStorage> {
             .unwrap_or_else(|_| "path".into())
             .parse()
             .map_err(anyhow::Error::msg)?,
+        s3_key_prefix: buzz_media::S3KeyPrefix::from_env().map_err(anyhow::Error::msg)?,
         max_image_bytes: 1,
         max_gif_bytes: 1,
         max_video_bytes: 1,

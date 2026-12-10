@@ -59,6 +59,9 @@ spec:
                 - { name: BUZZ_S3_BUCKET, value: {{ required "s3.bucket is required when operatorJobs.deletionDrain.enabled=true" $root.Values.s3.bucket | quote }} }
                 - { name: BUZZ_S3_REGION, value: {{ $root.Values.s3.region | quote }} }
                 - { name: BUZZ_S3_ADDRESSING_STYLE, value: {{ $root.Values.s3.addressingStyle | quote }} }
+                {{- if $root.Values.s3.keyPrefix }}
+                - { name: BUZZ_S3_KEY_PREFIX, value: {{ $root.Values.s3.keyPrefix | quote }} }
+                {{- end }}
                 - name: DATABASE_URL
                   valueFrom:
                     secretKeyRef:

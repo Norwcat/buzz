@@ -6,7 +6,7 @@ use std::pin::Pin;
 
 use buzz_core::tenant::{CommunityId, TenantContext};
 
-use crate::config::{MediaConfig, S3AddressingStyle};
+use crate::config::{MediaConfig, S3AddressingStyle, S3KeyPrefix};
 use crate::error::MediaError;
 use bytes::Bytes;
 use s3::creds::Credentials;
@@ -92,6 +92,7 @@ pub struct ObjectVersionsPage {
 /// S3-compatible object storage client.
 pub struct MediaStorage {
     bucket: Box<Bucket>,
+    key_prefix: S3KeyPrefix,
 }
 
 impl MediaStorage {
@@ -140,7 +141,10 @@ impl MediaStorage {
             S3AddressingStyle::Path => bucket.with_path_style(),
             S3AddressingStyle::Virtual => bucket,
         };
-        Ok(Self { bucket })
+        Ok(Self {
+            bucket,
+            key_prefix: config.s3_key_prefix.clone(),
+        })
     }
 
     /// Store an object from a byte slice.
@@ -149,7 +153,7 @@ impl MediaStorage {
     /// [`put_file`] to avoid loading the entire blob into RAM.
     pub async fn put(&self, key: &str, bytes: &[u8], content_type: &str) -> Result<(), MediaError> {
         self.bucket
-            .put_object_with_content_type(key, bytes, content_type)
+            .put_object_with_content_type(&self.key_prefix.apply(key), bytes, content_type)
             .await?;
         Ok(())
     }
@@ -173,14 +177,18 @@ impl MediaStorage {
         let mut reader = tokio::io::BufReader::with_capacity(BUF, file);
 
         self.bucket
-            .put_object_stream_with_content_type(&mut reader, key, content_type)
+            .put_object_stream_with_content_type(
+                &mut reader,
+                &self.key_prefix.apply(key),
+                content_type,
+            )
             .await?;
         Ok(())
     }
 
     /// Retrieve an object's bytes.
     pub async fn get(&self, key: &str) -> Result<Vec<u8>, MediaError> {
-        match self.bucket.get_object(key).await {
+        match self.bucket.get_object(self.key_prefix.apply(key)).await {
             Ok(response) => Ok(response.to_vec()),
             Err(s3::error::S3Error::HttpFailWithBody(404, _)) => Err(MediaError::NotFound),
             Err(e) => Err(MediaError::StorageError(e.to_string())),
@@ -193,7 +201,11 @@ impl MediaStorage {
     /// is transferred from S3 — the full object is never loaded into RAM.
     /// Intended for HTTP 206 range responses on large video blobs.
     pub async fn get_range(&self, key: &str, start: u64, end: u64) -> Result<Vec<u8>, MediaError> {
-        match self.bucket.get_object_range(key, start, Some(end)).await {
+        match self
+            .bucket
+            .get_object_range(self.key_prefix.apply(key), start, Some(end))
+            .await
+        {
             Ok(response) => Ok(response.to_vec()),
             Err(s3::error::S3Error::HttpFailWithBody(404, _)) => Err(MediaError::NotFound),
             Err(e) => Err(MediaError::StorageError(e.to_string())),
@@ -208,7 +220,7 @@ impl MediaStorage {
     pub async fn get_stream(&self, key: &str) -> Result<ByteStream, MediaError> {
         let response = self
             .bucket
-            .get_object_stream(key)
+            .get_object_stream(self.key_prefix.apply(key))
             .await
             .map_err(|e| MediaError::StorageError(e.to_string()))?;
 
@@ -224,7 +236,7 @@ impl MediaStorage {
 
     /// Check if an object exists. Returns false on 404.
     pub async fn head(&self, key: &str) -> Result<bool, MediaError> {
-        match self.bucket.head_object(key).await {
+        match self.bucket.head_object(self.key_prefix.apply(key)).await {
             Ok(_) => Ok(true),
             Err(s3::error::S3Error::HttpFailWithBody(404, _)) => Ok(false),
             Err(e) => Err(MediaError::StorageError(e.to_string())),
@@ -234,7 +246,7 @@ impl MediaStorage {
     /// Delete an object. Returns an error on failure — callers decide whether to propagate.
     pub async fn delete(&self, key: &str) -> Result<(), MediaError> {
         self.bucket
-            .delete_object(key)
+            .delete_object(self.key_prefix.apply(key))
             .await
             .map_err(|e| MediaError::StorageError(e.to_string()))?;
         Ok(())
@@ -242,7 +254,7 @@ impl MediaStorage {
 
     /// HEAD with metadata — returns Content-Length (size).
     pub async fn head_with_metadata(&self, key: &str) -> Result<Option<BlobHeadMeta>, MediaError> {
-        match self.bucket.head_object(key).await {
+        match self.bucket.head_object(self.key_prefix.apply(key)).await {
             Ok((result, _)) => Ok(Some(BlobHeadMeta {
                 size: result.content_length.unwrap_or(0) as u64,
             })),
@@ -266,7 +278,8 @@ impl MediaStorage {
             .iter()
             .map(|key| s3::serde_types::ObjectIdentifier::new(key.clone()))
             .collect::<Vec<_>>();
-        self.delete_object_identifiers(identifiers).await
+        self.delete_object_identifiers(identifiers, fold_bulk_delete_result)
+            .await
     }
 
     /// Non-destructively verify that versioned bucket APIs are reachable.
@@ -304,25 +317,31 @@ impl MediaStorage {
         if versions.is_empty() {
             return Ok(BulkDeleteOutcome::default());
         }
-        let identifiers = object_version_identifiers(versions);
-        let result = self
-            .bucket
-            .delete_objects(identifiers)
+        self.delete_object_identifiers(object_version_identifiers(versions), fold)
             .await
-            .map_err(|e| MediaError::StorageError(e.to_string()))?;
-        Ok(fold(result))
     }
 
+    /// The one `DeleteObjects` call: keys go out under the key prefix, and
+    /// every key S3 acknowledges comes back logical.
     async fn delete_object_identifiers(
         &self,
-        identifiers: Vec<s3::serde_types::ObjectIdentifier>,
+        mut identifiers: Vec<s3::serde_types::ObjectIdentifier>,
+        fold: fn(s3::serde_types::DeleteObjectsResult) -> BulkDeleteOutcome,
     ) -> Result<BulkDeleteOutcome, MediaError> {
-        let result = self
+        for identifier in &mut identifiers {
+            identifier.key = self.key_prefix.apply(&identifier.key);
+        }
+        let mut result = self
             .bucket
             .delete_objects(identifiers)
             .await
             .map_err(|e| MediaError::StorageError(e.to_string()))?;
-        Ok(fold_bulk_delete_result(result))
+        // Check every acknowledgement before it is counted.
+        let errors = result.errors.iter_mut().map(|error| &mut error.key);
+        for key in result.deleted.iter_mut().map(|d| &mut d.key).chain(errors) {
+            *key = self.key_prefix.strip(key)?.to_owned();
+        }
+        Ok(fold(result))
     }
 
     /// Build the community-scoped sidecar key for a given sha256 (bare hash).
@@ -347,7 +366,7 @@ impl MediaStorage {
         sha256: &str,
     ) -> Result<BlobMeta, MediaError> {
         let key = Self::ctx_sidecar_key(ctx, sha256);
-        let resp = match self.bucket.get_object(&key).await {
+        let resp = match self.bucket.get_object(self.key_prefix.apply(&key)).await {
             Ok(response) => response,
             Err(s3::error::S3Error::HttpFailWithBody(404, _)) => return Err(MediaError::NotFound),
             Err(error) => return Err(error.into()),
@@ -424,7 +443,7 @@ impl MediaStorage {
         let (result, _status) = self
             .bucket
             .list_page(
-                prefix.to_string(),
+                self.key_prefix.apply(prefix),
                 None,
                 continuation_token,
                 None,
@@ -435,8 +454,8 @@ impl MediaStorage {
             objects: result
                 .contents
                 .into_iter()
-                .map(|obj| (obj.key, obj.size))
-                .collect(),
+                .map(|obj| Ok((self.key_prefix.strip(&obj.key)?.to_owned(), obj.size)))
+                .collect::<Result<_, MediaError>>()?,
             next_continuation_token: result.next_continuation_token,
             is_truncated: result.is_truncated,
         })
@@ -459,11 +478,11 @@ impl MediaStorage {
     ) -> Result<ObjectVersionsPage, MediaError> {
         let mut query = HashMap::from([
             ("versions".to_string(), String::new()),
-            ("prefix".to_string(), prefix.to_string()),
+            ("prefix".to_string(), self.key_prefix.apply(prefix)),
             ("max-keys".to_string(), max_keys.to_string()),
         ]);
         if let Some(marker) = key_marker {
-            query.insert("key-marker".to_string(), marker);
+            query.insert("key-marker".to_string(), self.key_prefix.apply(&marker));
         }
         if let Some(marker) = version_id_marker {
             query.insert("version-id-marker".to_string(), marker);
@@ -490,7 +509,19 @@ impl MediaStorage {
                 response.as_str().unwrap_or("")
             )));
         }
-        parse_object_versions_page(response.as_slice())
+        let mut page = parse_object_versions_page(response.as_slice())?;
+        for entry in &mut page.entries {
+            entry.key = self.key_prefix.strip(&entry.key)?.to_owned();
+        }
+        page.null_version_etags = std::mem::take(&mut page.null_version_etags)
+            .into_iter()
+            .map(|(key, etag)| Ok((self.key_prefix.strip(&key)?.to_owned(), etag)))
+            .collect::<Result<_, MediaError>>()?;
+        // An empty marker is a backend's "no marker", not a key.
+        if let Some(marker) = page.next_key_marker.as_mut().filter(|m| !m.is_empty()) {
+            *marker = self.key_prefix.strip(marker)?.to_owned();
+        }
+        Ok(page)
     }
 }
 
@@ -715,6 +746,128 @@ mod tests {
         assert_eq!(outcome, BulkDeleteOutcome::default());
     }
 
+    type Seen = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
+    /// Request prefix, response prefix and the request log.
+    type Stub = (&'static str, &'static str, Seen);
+
+    /// Loopback S3 stub: logs the bucket key of each request and answers every
+    /// listing and bulk delete with keys under the `echo` prefix.
+    async fn stub_s3(
+        axum::extract::State((prefix, echo, seen)): axum::extract::State<Stub>,
+        method: axum::http::Method,
+        uri: axum::http::Uri,
+        axum::extract::Query(query): axum::extract::Query<HashMap<String, String>>,
+        body: String,
+    ) -> String {
+        let param = |name: &str| query.get(name).cloned().unwrap_or_default();
+        let (entry, response) = if method == axum::http::Method::POST {
+            let keys = body.split("<Key>").skip(1);
+            let keys: Vec<_> = keys
+                .filter_map(|k| Some(k.split_once("</Key>")?.0))
+                .collect();
+            // Each key's name picks its acknowledgement.
+            let acks = keys.iter().map(|key| {
+                let key = format!("{echo}{}", key.strip_prefix(prefix).unwrap_or(key));
+                match key.rsplit('/').next() {
+                    Some("marker") => format!(
+                        "<Deleted><Key>{key}</Key><DeleteMarker>true</DeleteMarker></Deleted>"
+                    ),
+                    Some(code @ ("NoSuchVersion" | "AccessDenied")) => format!(
+                        "<Error><Key>{key}</Key><Code>{code}</Code><Message>m</Message></Error>"
+                    ),
+                    _ => format!("<Deleted><Key>{key}</Key></Deleted>"),
+                }
+            });
+            let response = format!("<DeleteResult>{}</DeleteResult>", acks.collect::<String>());
+            (format!("DELETE {}", keys.join(" ")), response)
+        } else if query.contains_key("versions") {
+            let response = format!(
+                "<ListVersionsResult><IsTruncated>true</IsTruncated><NextKeyMarker>{echo}a/1\
+                 </NextKeyMarker><Version><Key>{echo}a/1</Key><VersionId>null</VersionId>\
+                 <ETag>e</ETag><Size>1</Size></Version></ListVersionsResult>"
+            );
+            let entry = format!("VERSIONS {} {}", param("prefix"), param("key-marker"));
+            (entry, response)
+        } else if query.contains_key("list-type") {
+            let response = format!(
+                "<ListBucketResult><Name>buzz-media</Name><IsTruncated>false</IsTruncated>\
+                 <Contents><Key>{echo}a/1</Key><LastModified>2026-01-01T00:00:00Z</LastModified>\
+                 <Size>1</Size></Contents></ListBucketResult>"
+            );
+            (format!("LIST {}", param("prefix")), response)
+        } else {
+            let key = uri.path().strip_prefix("/buzz-media/").unwrap_or_default();
+            (format!("{method} {key}"), "x".to_owned())
+        };
+        seen.lock().unwrap().push(entry);
+        response
+    }
+
+    async fn stub_storage(prefix: &'static str, echo: &'static str) -> (MediaStorage, Seen) {
+        let seen = Seen::default();
+        let app = axum::Router::new().fallback(stub_s3).with_state((
+            prefix,
+            echo,
+            std::sync::Arc::clone(&seen),
+        ));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        let config = crate::config::MediaConfig {
+            s3_endpoint: endpoint,
+            s3_key_prefix: prefix.parse().unwrap(),
+            ..storage_config("k", "s")
+        };
+        (MediaStorage::new(&config).unwrap(), seen)
+    }
+
+    /// Requests carry the key prefix and responses come back as logical keys;
+    /// unset keeps keys at the bucket root, and a returned key outside the
+    /// prefix is refused.
+    #[tokio::test]
+    async fn key_prefix_scopes_requests_and_strips_responses() {
+        for p in ["", "storage/buzz/"] {
+            let (storage, seen) = stub_storage(p, p).await;
+            storage.put("a/1", b"x", "text/plain").await.unwrap();
+            assert_eq!(storage.get("a/1").await.unwrap(), b"x");
+            let page = storage.list_page(None, 10).await.unwrap();
+            assert_eq!(page.objects, [("a/1".to_owned(), 1)]);
+            let versions = storage
+                .list_prefix_versions_page("a/", Some("a/0".to_owned()), None, 10)
+                .await
+                .unwrap();
+            assert_eq!(versions.entries[0].key, "a/1");
+            assert_eq!(versions.next_key_marker.as_deref(), Some("a/1"));
+            assert!(versions.null_version_etags.contains_key("a/1"));
+            let keys = ["a/1", "a/marker", "a/NoSuchVersion", "a/AccessDenied"];
+            let deleted = storage
+                .delete_objects(&keys.map(String::from))
+                .await
+                .unwrap();
+            assert_eq!((deleted.deleted, deleted.already_missing), (1, 1));
+            assert_eq!(deleted.versioned_keys, ["a/marker"]);
+            assert_eq!(deleted.failed[0].0, "a/AccessDenied");
+            assert_eq!(
+                *seen.lock().unwrap(),
+                [
+                    format!("PUT {p}a/1"),
+                    format!("GET {p}a/1"),
+                    format!("LIST {p}"),
+                    format!("VERSIONS {p}a/ {p}a/0"),
+                    format!("DELETE {p}a/1 {p}a/marker {p}a/NoSuchVersion {p}a/AccessDenied"),
+                ]
+            );
+        }
+        let (storage, _) = stub_storage("storage/buzz/", "other/").await;
+        assert!(storage.list_page(None, 10).await.is_err());
+        let versions = storage.list_prefix_versions_page("a/", None, None, 10);
+        assert!(versions.await.is_err());
+        // Neither a success nor an already-missing reply outside the prefix counts.
+        for key in ["a/1", "a/NoSuchVersion"] {
+            assert!(storage.delete_objects(&[key.to_owned()]).await.is_err());
+        }
+    }
+
     fn tenant(n: u128) -> TenantContext {
         TenantContext::resolved(
             CommunityId::from_uuid(uuid::Uuid::from_u128(n)),
@@ -730,6 +883,7 @@ mod tests {
             s3_bucket: "buzz-media".to_string(),
             s3_region: "us-west-2".to_string(),
             s3_addressing_style: S3AddressingStyle::Path,
+            s3_key_prefix: S3KeyPrefix::default(),
             max_image_bytes: 50 * 1024 * 1024,
             max_gif_bytes: 10 * 1024 * 1024,
             max_video_bytes: 524_288_000,
@@ -918,7 +1072,7 @@ impl MediaStorage {
             )]))
             .map_err(|e| MediaError::StorageError(e.to_string()))?;
         let response = bucket
-            .get_object_range(key, 0, Some(max_bytes as u64))
+            .get_object_range(self.key_prefix.apply(key), 0, Some(max_bytes as u64))
             .await
             .map_err(|error| match error {
                 s3::error::S3Error::HttpFailWithBody(code, body) => {

@@ -137,11 +137,12 @@ tests:
       s3.bucket: buzz-media-example
       s3.region: us-west-2
       s3.addressingStyle: virtual
+      s3.keyPrefix: storage/buzz/
       operatorJobs.deletionDrain.enabled: true
     asserts:
       - lengthEqual:
           path: spec.jobTemplate.spec.template.spec.containers[0].env
-          count: 13
+          count: 14
       - notExists:
           path: spec.jobTemplate.spec.template.spec.containers[0].envFrom
       - contains:
@@ -180,6 +181,11 @@ tests:
           content:
             name: BUZZ_S3_ADDRESSING_STYLE
             value: virtual
+      - contains:
+          path: spec.jobTemplate.spec.template.spec.containers[0].env
+          content:
+            name: BUZZ_S3_KEY_PREFIX
+            value: storage/buzz/
       - contains:
           path: spec.jobTemplate.spec.template.spec.containers[0].env
           content:

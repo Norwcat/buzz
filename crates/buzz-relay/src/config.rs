@@ -1252,6 +1252,8 @@ impl Config {
                 .or_else(|_| std::env::var("AWS_REGION"))
                 .unwrap_or_else(|_| "us-east-1".to_string()),
             s3_addressing_style,
+            s3_key_prefix: buzz_media::S3KeyPrefix::from_env()
+                .map_err(ConfigError::InvalidValue)?,
             max_image_bytes: std::env::var("BUZZ_MAX_IMAGE_BYTES")
                 .ok()
                 .and_then(|v| v.parse().ok())

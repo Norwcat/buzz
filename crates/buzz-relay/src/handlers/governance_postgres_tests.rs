@@ -30,6 +30,7 @@ pub(super) async fn use_empty_git_store(state: &mut std::sync::Arc<crate::state:
         "fixture",
         "us-east-1",
         buzz_media::config::S3AddressingStyle::Path,
+        buzz_media::S3KeyPrefix::default(),
     )
     .unwrap();
 }

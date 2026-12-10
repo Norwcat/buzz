@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use buzz_media::S3AddressingStyle;
+use buzz_media::{S3AddressingStyle, S3KeyPrefix};
 use nostr::{EventBuilder, Keys, Kind, Tag};
 use s3::creds::Credentials;
 use s3::{Bucket, Region};
@@ -170,6 +170,7 @@ fn git(args: &[&str], cwd: &Path, owner_nsec: &str) -> String {
 
 struct GitS3Probe {
     bucket: Box<Bucket>,
+    key_prefix: S3KeyPrefix,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -228,7 +229,8 @@ impl GitS3Probe {
             region_name,
             addressing_style,
         );
-        Self { bucket }
+        let key_prefix = S3KeyPrefix::from_env().expect("BUZZ_S3_KEY_PREFIX");
+        Self { bucket, key_prefix }
     }
 
     fn pointer_key(owner: &str, repo: &str) -> String {
@@ -241,7 +243,7 @@ impl GitS3Probe {
 
     async fn pointer(&self, owner: &str, repo: &str) -> Option<PointerSnapshot> {
         let key = Self::pointer_key(owner, repo);
-        match self.bucket.get_object(&key).await {
+        match self.bucket.get_object(self.key_prefix.apply(&key)).await {
             Ok(resp) => {
                 let etag = resp
                     .headers()
@@ -275,7 +277,7 @@ impl GitS3Probe {
 
     async fn assert_manifest_exists(&self, digest: &str) {
         let key = format!("manifests/{digest}");
-        match self.bucket.get_object(&key).await {
+        match self.bucket.get_object(self.key_prefix.apply(&key)).await {
             Ok(_) => {}
             Err(e) => panic!("pointer named manifest {key}, but GET failed: {e}"),
         }

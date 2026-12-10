@@ -35,7 +35,7 @@ test -n "$OUT" && printf 'Operator reports in %s\n' "$OUT"
 
 If directory creation fails, fix the path or permissions and repeat setup before continuing. Run each numbered step after the previous one succeeds.
 
-**Configured shell.** Load the intended `DATABASE_URL`, `BUZZ_S3_ENDPOINT`, `BUZZ_S3_BUCKET`, region, storage credentials and trusted relay signer. The preview writes workflow history and reads source data. Use the same signer during verification and deletion.
+**Configured shell.** Load the intended `DATABASE_URL`, `BUZZ_S3_ENDPOINT`, `BUZZ_S3_BUCKET`, `BUZZ_S3_KEY_PREFIX`, region, storage credentials and trusted relay signer. The preview writes workflow history and reads source data. Use the same signer during verification and deletion.
 
 ```bash
 ud() { buzz-admin user-deletions "$@"; }

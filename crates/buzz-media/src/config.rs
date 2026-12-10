@@ -2,6 +2,8 @@
 
 use std::str::FromStr;
 
+use crate::error::MediaError;
+
 /// S3 URL addressing style shared by media and Git/CAS storage.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -30,6 +32,78 @@ impl FromStr for S3AddressingStyle {
                 "BUZZ_S3_ADDRESSING_STYLE must be 'path' or 'virtual', got {value:?}"
             )),
         }
+    }
+}
+
+/// Key prefix (`BUZZ_S3_KEY_PREFIX`) that confines every object of media and
+/// Git/CAS storage to one part of a shared bucket.
+///
+/// Callers keep logical keys; the storage clients prepend the prefix on
+/// requests and strip it from responses. Empty, the default, is the bucket root.
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub struct S3KeyPrefix(String);
+
+impl S3KeyPrefix {
+    /// Read `BUZZ_S3_KEY_PREFIX`; unset means the bucket root.
+    pub fn from_env() -> Result<Self, String> {
+        match std::env::var("BUZZ_S3_KEY_PREFIX") {
+            Ok(value) => value.parse(),
+            Err(std::env::VarError::NotPresent) => Ok(Self::default()),
+            Err(error) => Err(format!("BUZZ_S3_KEY_PREFIX: {error}")),
+        }
+    }
+
+    /// The bucket key for a logical key, listing prefix or key marker.
+    pub fn apply(&self, key: &str) -> String {
+        format!("{}{key}", self.0)
+    }
+
+    /// The logical key for a key S3 returned, refusing one outside the prefix.
+    pub(crate) fn strip<'a>(&self, key: &'a str) -> Result<&'a str, MediaError> {
+        key.strip_prefix(self.0.as_str()).ok_or_else(|| {
+            MediaError::StorageError(format!(
+                "S3 returned key {key:?} outside BUZZ_S3_KEY_PREFIX {:?}",
+                self.0
+            ))
+        })
+    }
+}
+
+impl FromStr for S3KeyPrefix {
+    type Err = String;
+
+    /// Normalises to exactly one trailing `/` and allows only segments of
+    /// `A-Z a-z 0-9 . _ -` other than `.` and `..`. Requests send the prefix
+    /// verbatim, but S3 XML-escapes keys in responses, rust-s3 drops a
+    /// leading `/` from object URLs and the URL parser resolves dot segments,
+    /// so another prefix could put objects where Buzz never lists them.
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let trimmed = value.trim_end_matches('/');
+        let valid = |segment: &str| {
+            !matches!(segment, "" | "." | "..")
+                && segment
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        };
+        if !trimmed.is_empty() && !trimmed.split('/').all(valid) {
+            return Err(format!(
+                "BUZZ_S3_KEY_PREFIX must be '/'-separated segments of A-Z, a-z, 0-9, '.', '_' or '-', other than '.' and '..', got {value:?}"
+            ));
+        }
+        Ok(Self(if trimmed.is_empty() {
+            String::new()
+        } else {
+            format!("{trimmed}/")
+        }))
+    }
+}
+
+impl TryFrom<String> for S3KeyPrefix {
+    type Error = String;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        value.parse()
     }
 }
 
@@ -74,6 +148,9 @@ pub struct MediaConfig {
     /// S3 URL addressing style. Defaults to path style for MinIO compatibility.
     #[serde(default)]
     pub s3_addressing_style: S3AddressingStyle,
+    /// Object key prefix inside a shared bucket. Defaults to the bucket root.
+    #[serde(default)]
+    pub s3_key_prefix: S3KeyPrefix,
     /// Maximum upload size for images (bytes). Default: 50 MB.
     pub max_image_bytes: u64,
     /// Maximum upload size for animated GIFs (bytes). Default: 10 MB.
@@ -172,7 +249,7 @@ impl MediaConfig {
 
 #[cfg(test)]
 mod tests {
-    use super::{MediaConfig, S3AddressingStyle};
+    use super::{MediaConfig, S3AddressingStyle, S3KeyPrefix};
     use std::str::FromStr;
 
     fn valid_config() -> MediaConfig {
@@ -183,6 +260,7 @@ mod tests {
             s3_bucket: "buzz-media".to_string(),
             s3_region: "us-east-1".to_string(),
             s3_addressing_style: S3AddressingStyle::Path,
+            s3_key_prefix: S3KeyPrefix::default(),
             max_image_bytes: 1,
             max_gif_bytes: 1,
             max_video_bytes: 1,
@@ -273,6 +351,21 @@ mod tests {
         for bad in ["with space", "colon:name", "bad/header", "bad,header", ""] {
             cfg.upload_ip_header = Some(bad.to_string());
             assert!(cfg.validate().is_err(), "should reject header name {bad:?}");
+        }
+    }
+
+    #[test]
+    fn key_prefix_parses_to_one_trailing_slash_or_rejects() {
+        for (raw, parsed) in [
+            ("", Some("")),
+            ("storage/buzz", Some("storage/buzz/")),
+            ("storage/buzz//", Some("storage/buzz/")),
+            ("/storage/buzz/", None),
+            ("storage/../buzz/", None),
+            ("r&d/", None),
+        ] {
+            let result = S3KeyPrefix::from_str(raw).ok().map(|p| p.apply(""));
+            assert_eq!(result.as_deref(), parsed, "{raw:?}");
         }
     }
 }

@@ -170,6 +170,9 @@ spec:
             - { name: BUZZ_S3_BUCKET, value: {{ .Values.s3.bucket | quote }} }
             - { name: BUZZ_S3_REGION, value: {{ .Values.s3.region | quote }} }
             - { name: BUZZ_S3_ADDRESSING_STYLE, value: {{ .Values.s3.addressingStyle | quote }} }
+            {{- if .Values.s3.keyPrefix }}
+            - { name: BUZZ_S3_KEY_PREFIX, value: {{ .Values.s3.keyPrefix | quote }} }
+            {{- end }}
             - { name: BUZZ_STORAGE_METRICS, value: {{ .Values.storageAccounting.relayMode | quote }} }
 
             # ── Secrets (from chart-managed or existing) ─────────────

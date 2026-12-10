@@ -48,7 +48,7 @@ tests:
             name: BUZZ_HUDDLE_AUDIO_AVAILABLE
             value: "true"
         template: templates/deployment.yaml
-  - it: renders virtual-hosted S3 addressing for providers that require it
+  - it: renders virtual-hosted S3 addressing and a key prefix for providers that need them
     set:
       relayUrl: wss://buzz.example.com
       ownerPubkey: "0000000000000000000000000000000000000000000000000000000000000000"
@@ -58,6 +58,7 @@ tests:
       s3.bucket: buzz-media-example
       s3.region: auto
       s3.addressingStyle: virtual
+      s3.keyPrefix: storage/buzz/
       s3.accessKey: a
       s3.secretKey: s
     asserts:
@@ -72,6 +73,12 @@ tests:
           content:
             name: BUZZ_S3_ADDRESSING_STYLE
             value: "virtual"
+        template: templates/deployment.yaml
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: BUZZ_S3_KEY_PREFIX
+            value: "storage/buzz/"
         template: templates/deployment.yaml
 
   - it: lets an explicit value disable huddle audio in a single-replica render

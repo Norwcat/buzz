@@ -1817,6 +1817,7 @@ mod tests {
             "buzz-media",
             "us-east-1",
             buzz_media::config::S3AddressingStyle::Path,
+            buzz_media::S3KeyPrefix::default(),
         )
         .expect("connect local MinIO")
     }

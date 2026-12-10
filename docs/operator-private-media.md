@@ -288,8 +288,9 @@ modes. The lookup and new CLI behavior apply independently of read mode.
 For uploads made before uploader tracking was enabled, the operator can import
 retained S3 upload records into `media_uploaders`. Receipts exist for uploads
 where `BUZZ_MEDIA_UPLOAD_RECORDS` was enabled (default off). The command uses
-the same `DATABASE_URL`, `BUZZ_S3_ENDPOINT`, `BUZZ_S3_BUCKET` and S3
-credentials as user deletion. In that configured environment, run
+the same `DATABASE_URL`, `BUZZ_S3_ENDPOINT`, `BUZZ_S3_BUCKET`,
+`BUZZ_S3_KEY_PREFIX` and S3 credentials as user deletion. In that configured
+environment, run
 
 ```sh
 buzz-admin media-backfill submit
@@ -297,9 +298,9 @@ buzz-admin media-backfill run <request-id>
 buzz-admin media-backfill inspect <request-id>
 ```
 
-Submission fixes the bucket, endpoint, and exclusive cutoff at the start of the
-submission second. Plain `submit` includes all retained receipts before that
-cutoff. To import only the preceding 30 days, use
+Submission fixes the bucket, endpoint, key prefix, and exclusive cutoff at the
+start of the submission second. Plain `submit` includes all retained receipts
+before that cutoff. To import only the preceding 30 days, use
 `buzz-admin media-backfill submit --last-days 30`. The request saves the day
 count and cutoff together. It includes a receipt exactly 30 days before the
 cutoff. Alternatively, specify either or both UTC calendar dates on submission:

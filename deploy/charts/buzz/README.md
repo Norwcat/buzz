@@ -104,6 +104,10 @@ values fail chart rendering and relay startup. The bundled MinIO quickstart
 deliberately keeps `path` because its Service DNS resolves one endpoint
 hostname, not arbitrary `<bucket>.<service>` names.
 
+To share a bucket under a credential limited to one key prefix, set
+`s3.keyPrefix` (for example `storage/buzz/`). The relay, storage accounting
+and the deletion drain then keep every object under that prefix.
+
 For a Railway Storage Bucket, map its variables to chart values in the service
 or generated Helm configuration:
 

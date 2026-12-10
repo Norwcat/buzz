@@ -7013,6 +7013,7 @@ mod external_infra {
             "buzz-git",
             "us-east-1",
             buzz_media::config::S3AddressingStyle::Path,
+            buzz_media::S3KeyPrefix::default(),
         )
         .unwrap();
         f.state = Arc::new(down);

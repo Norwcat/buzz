@@ -426,6 +426,7 @@ fn storage_config_from_env() -> Result<MediaConfig> {
         s3_bucket: required("BUZZ_S3_BUCKET")?,
         s3_region: std::env::var("BUZZ_S3_REGION").unwrap_or_else(|_| "us-east-1".to_string()),
         s3_addressing_style: addressing_style,
+        s3_key_prefix: buzz_media::S3KeyPrefix::from_env().map_err(anyhow::Error::msg)?,
         max_image_bytes: 1,
         max_gif_bytes: 1,
         max_video_bytes: 1,

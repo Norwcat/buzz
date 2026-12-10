@@ -3148,6 +3148,7 @@ mod track_c_tests {
             "fixture",
             "us-east-1",
             buzz_media::config::S3AddressingStyle::Path,
+            buzz_media::S3KeyPrefix::default(),
         )
         .expect("mock Git store");
         let tenant = TenantContext::resolved(

@@ -97,6 +97,7 @@ async fn run_listing_case(
         s3_secret_key: "test".into(),
         s3_region: "us-east-1".into(),
         s3_addressing_style: buzz_media::S3AddressingStyle::Path,
+        s3_key_prefix: buzz_media::S3KeyPrefix::default(),
         max_image_bytes: 1,
         max_gif_bytes: 1,
         max_video_bytes: 1,

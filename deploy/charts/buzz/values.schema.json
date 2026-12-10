@@ -213,6 +213,10 @@
           "enum": ["path", "virtual"],
           "description": "S3 URL style shared by media and Git/CAS clients. Defaults to path for bundled MinIO compatibility."
         },
+        "keyPrefix": {
+          "type": "string",
+          "description": "Key prefix for every object in a shared bucket, e.g. 'storage/buzz/'. Empty is the bucket root."
+        },
         "accessKey": { "type": "string" },
         "secretKey": { "type": "string" }
       }

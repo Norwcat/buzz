@@ -35,6 +35,8 @@ fn minio_config() -> MediaConfig {
             .unwrap_or_else(|_| "path".to_string())
             .parse()
             .expect("BUZZ_S3_ADDRESSING_STYLE must be path or virtual"),
+        s3_key_prefix: buzz_media::S3KeyPrefix::from_env()
+            .expect("BUZZ_S3_KEY_PREFIX must be a valid S3 key prefix"),
         max_image_bytes: 50 * 1024 * 1024,
         max_gif_bytes: 10 * 1024 * 1024,
         max_video_bytes: 524_288_000,

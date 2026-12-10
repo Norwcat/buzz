@@ -187,14 +187,16 @@ impl From<ProbeFailure> for StoreError {
 #[derive(Clone)]
 pub struct GitStore {
     bucket: Arc<Bucket>,
+    key_prefix: buzz_media::S3KeyPrefix,
 }
 
 impl GitStore {
     /// Build a client against an S3-compatible endpoint (e.g. MinIO).
     ///
-    /// `addressing_style` is shared with media storage so both paths sign and
-    /// route requests consistently. Path style supports the bundled MinIO DNS;
-    /// virtual-hosted style supports standard S3 and providers such as Railway.
+    /// `addressing_style` and `key_prefix` are shared with media storage so
+    /// both paths sign, route and place objects consistently. Path style
+    /// supports the bundled MinIO DNS; virtual-hosted style supports standard
+    /// S3 and providers such as Railway.
     ///
     /// Credential selection mirrors [`buzz_media::MediaStorage::new`]:
     /// - both `access_key` and `secret_key` non-empty → static credentials
@@ -211,6 +213,7 @@ impl GitStore {
         bucket_name: &str,
         region: &str,
         addressing_style: buzz_media::config::S3AddressingStyle,
+        key_prefix: buzz_media::S3KeyPrefix,
     ) -> Result<Self, StoreError> {
         let region = Region::Custom {
             region: region.into(),
@@ -237,6 +240,7 @@ impl GitStore {
         };
         Ok(Self {
             bucket: Arc::from(bucket),
+            key_prefix,
         })
     }
 
@@ -285,7 +289,12 @@ impl GitStore {
         headers.insert(axum::http::header::IF_NONE_MATCH, "*".parse().unwrap());
         match self
             .bucket
-            .put_object_with_content_type_and_headers(&key, bytes, content_type, Some(headers))
+            .put_object_with_content_type_and_headers(
+                &self.key_prefix.apply(&key),
+                bytes,
+                content_type,
+                Some(headers),
+            )
             .await
         {
             Ok(resp) if (200..300).contains(&resp.status_code()) => Ok(key),
@@ -321,7 +330,7 @@ impl GitStore {
         match self
             .bucket
             .put_object_with_content_type_and_headers(
-                &key,
+                &self.key_prefix.apply(&key),
                 idx_bytes,
                 "application/x-git-index",
                 Some(headers),
@@ -368,7 +377,7 @@ impl GitStore {
     /// detectability. This raw `get` exists for the pointer (whose key is not a
     /// digest).
     pub async fn get(&self, key: &str) -> Result<Bytes, StoreError> {
-        match self.bucket.get_object(key).await {
+        match self.bucket.get_object(self.key_prefix.apply(key)).await {
             Ok(resp) => Ok(Bytes::from(resp.to_vec())),
             Err(S3Error::HttpFailWithBody(404, _)) => Err(StoreError::NotFound(key.into())),
             Err(e) => Err(StoreError::Backend(e)),
@@ -427,7 +436,8 @@ impl GitStore {
 
     /// GET an object after rejecting bodies larger than `max_bytes`.
     pub async fn get_limited(&self, key: &str, max_bytes: u64) -> Result<Bytes, StoreError> {
-        let (head, status) = self.bucket.head_object(key).await.map_err(|e| match e {
+        let head = self.bucket.head_object(self.key_prefix.apply(key)).await;
+        let (head, status) = head.map_err(|e| match e {
             S3Error::HttpFailWithBody(404, _) => StoreError::NotFound(key.into()),
             other => StoreError::Backend(other),
         })?;
@@ -476,7 +486,7 @@ impl GitStore {
     /// the snapshot consistent (A2: a single GET observes a single committed
     /// object). Verified empirically in `probe::probe_get_exposes_etag`.
     pub async fn get_pointer(&self, key: &str) -> Result<Option<(ETag, Bytes)>, StoreError> {
-        match self.bucket.get_object(key).await {
+        match self.bucket.get_object(self.key_prefix.apply(key)).await {
             Ok(resp) => {
                 let headers = resp.headers();
                 let etag = headers
@@ -526,7 +536,12 @@ impl GitStore {
         }
         let result = self
             .bucket
-            .put_object_with_content_type_and_headers(key, body, "application/json", Some(headers))
+            .put_object_with_content_type_and_headers(
+                &self.key_prefix.apply(key),
+                body,
+                "application/json",
+                Some(headers),
+            )
             .await;
         Self::classify_cas(result)
     }
@@ -641,7 +656,10 @@ impl GitStore {
         // -- Phase 2: if_match_race -----------------------------------------------
         // Seed the pointer with a known value, then race N IfMatch updates.
         let seed = b"probe-pointer-seed".to_vec();
-        let _ = self.bucket.delete_object(&pointer_key).await; // ignore 404
+        let _ = self
+            .bucket
+            .delete_object(self.key_prefix.apply(&pointer_key))
+            .await; // ignore 404
         let seed_outcome = self
             .put_pointer(&pointer_key, &seed, Precond::IfNoneMatchStar)
             .await?;
@@ -797,7 +815,7 @@ impl GitStore {
             let body = format!("probe-inm-race-{nonce}-{round}").into_bytes();
             let key = Self::content_key("probe/inm-race", &body);
             // Clean slate.
-            let _ = self.bucket.delete_object(&key).await;
+            let _ = self.bucket.delete_object(self.key_prefix.apply(&key)).await;
             let arc_self: Arc<&Self> = Arc::new(self);
             let mut tasks = Vec::with_capacity(cfg.race_width);
             for _ in 0..cfg.race_width {
@@ -939,7 +957,10 @@ impl GitStore {
 
         // Cleanup pointer (immutable probe writes accumulate by design; the
         // bucket's retention policy handles them, not the probe).
-        let _ = self.bucket.delete_object(&pointer_key).await;
+        let _ = self
+            .bucket
+            .delete_object(self.key_prefix.apply(&pointer_key))
+            .await;
 
         Ok(ProbeReport {
             race_width: cfg.race_width,
@@ -964,7 +985,7 @@ impl GitStore {
         match self
             .bucket
             .put_object_with_content_type_and_headers(
-                key,
+                &self.key_prefix.apply(key),
                 bytes,
                 "application/octet-stream",
                 Some(headers),
@@ -1039,6 +1060,7 @@ mod tests {
             "buzz-git",
             "us-west-2",
             buzz_media::config::S3AddressingStyle::Path,
+            buzz_media::S3KeyPrefix::default(),
         )
         .expect("static creds should build a git store");
         match store.bucket.region {
@@ -1068,6 +1090,7 @@ mod tests {
                 "buzz-git",
                 "us-east-1",
                 style,
+                buzz_media::S3KeyPrefix::default(),
             )
             .expect("construct git store");
             assert_eq!(store.bucket.url(), expected_url);
@@ -1085,6 +1108,7 @@ mod tests {
                 "buzz-git",
                 "us-east-1",
                 buzz_media::config::S3AddressingStyle::Path,
+                buzz_media::S3KeyPrefix::default(),
             ) {
                 Ok(_) => {
                     panic!("partial static creds must not silently use the credential chain")
@@ -1155,10 +1179,14 @@ mod fault_probe {
         objects: HashMap<String, (Bytes, String)>,
         versions: u64,
         last_inm_put: HashMap<String, Instant>,
+        /// Requests for keys outside `Fake::prefix`, refused with 403.
+        outside_prefix: Vec<String>,
     }
 
     struct Fake {
         faults: Faults,
+        /// The key prefix a prefix-scoped credential would allow.
+        prefix: &'static str,
         state: Mutex<Objects>,
     }
 
@@ -1250,18 +1278,29 @@ mod fault_probe {
         let Some(key) = uri.path().strip_prefix(&prefix) else {
             return status(404);
         };
+        if !key.starts_with(fake.prefix) {
+            fake.state
+                .lock()
+                .unwrap()
+                .outside_prefix
+                .push(key.to_string());
+            return status(403);
+        }
         fake.handle(method, key.to_string(), headers, body)
     }
 
-    async fn run(faults: Faults) -> Result<ProbeReport, StoreError> {
+    async fn start(faults: Faults, prefix: &'static str) -> (GitStore, Arc<Fake>) {
         let fake = Arc::new(Fake {
             faults,
+            prefix,
             state: Mutex::default(),
         });
-        let app = axum::Router::new().fallback(serve).with_state(fake);
+        let app = axum::Router::new()
+            .fallback(serve)
+            .with_state(Arc::clone(&fake));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        tokio::spawn(async move { axum::serve(listener, app).await });
         let store = GitStore::new(
             &format!("http://{addr}"),
             "fake",
@@ -1269,16 +1308,20 @@ mod fault_probe {
             BUCKET,
             "us-east-1",
             buzz_media::config::S3AddressingStyle::Path,
+            prefix.parse().unwrap(),
         )
         .expect("construct git store");
-        let result = store
+        (store, fake)
+    }
+
+    async fn run(faults: Faults) -> Result<ProbeReport, StoreError> {
+        let (store, _) = start(faults, "").await;
+        store
             .run_conformance_probe(ProbeConfig {
                 race_width: 3,
                 race_rounds: 1,
             })
-            .await;
-        server.abort();
-        result
+            .await
     }
 
     fn clean() -> Faults {
@@ -1304,6 +1347,32 @@ mod fault_probe {
     async fn fake_backend_passes_clean_probe() {
         let report = run(clean()).await.expect("clean probe passes");
         assert_eq!(report.transport_drops, 0);
+    }
+
+    /// The store and its startup probe only touch keys under the key prefix,
+    /// while callers keep logical keys; unset keeps keys at the bucket root.
+    #[tokio::test]
+    async fn key_prefix_confines_store_and_probe() {
+        for prefix in ["", "storage/buzz/"] {
+            let (store, fake) = start(clean(), prefix).await;
+            let probe = ProbeConfig {
+                race_width: 3,
+                race_rounds: 1,
+            };
+            store.run_conformance_probe(probe).await.unwrap();
+            let pack = store.put_pack(b"PACK").await.unwrap();
+            assert!(pack.starts_with("packs/"), "{pack}");
+            assert_eq!(store.get(&pack).await.unwrap().as_ref(), b"PACK");
+            let missing = store.get("packs/missing").await;
+            assert!(matches!(missing, Err(StoreError::NotFound(key)) if key == "packs/missing"));
+            let state = fake.state.lock().unwrap();
+            assert!(
+                state.outside_prefix.is_empty(),
+                "{:?}",
+                state.outside_prefix
+            );
+            assert!(state.objects.contains_key(&format!("{prefix}{pack}")));
+        }
     }
 
     /// Regression: an S3 `500 InternalError` on one probe racer killed relay
@@ -1437,6 +1506,7 @@ mod probe {
             &bucket,
             &region,
             addressing_style,
+            buzz_media::S3KeyPrefix::default(),
         )
         .expect("connect S3-compatible storage")
     }

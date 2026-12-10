@@ -67,7 +67,14 @@ fn source() -> Result<String> {
         !endpoint.is_empty() && !bucket.is_empty(),
         "empty media storage configuration"
     );
-    Ok(hex::encode(Sha256::digest(format!("{endpoint}\0{bucket}"))))
+    let mut source = format!("{endpoint}\0{bucket}");
+    // Saved markers are logical keys, so a resumed run must keep the key prefix
+    // too. Unset keeps the digest of requests saved before the prefix existed.
+    let prefix = buzz_media::S3KeyPrefix::from_env().map_err(anyhow::Error::msg)?;
+    if !prefix.apply("").is_empty() {
+        source = format!("{source}\0{}", prefix.apply(""));
+    }
+    Ok(hex::encode(Sha256::digest(source)))
 }
 
 pub async fn run(command: Command) -> Result<i32> {
@@ -114,7 +121,7 @@ pub async fn run(command: Command) -> Result<i32> {
             let mut request = db.media_backfill_request(Scope::Fleet, id).await?;
             ensure!(
                 request.source == source,
-                "configured endpoint or bucket differs from submission"
+                "configured endpoint, bucket or key prefix differs from submission"
             );
             let mut report = skip_failed
                 .as_deref()
